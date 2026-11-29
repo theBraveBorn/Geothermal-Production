@@ -1,3 +1,5 @@
+import os
+import tempfile
 import streamlit as st
 import numpy as np
 import pandas as pd
@@ -416,341 +418,1003 @@ if app_mode == "Coaxial BHE":
 
 
 elif app_mode == "Heat Pump Analysis":
-    st.title(" Heat Pump Cycle & Coaxial Borehole Heat Exchanger Analysis")
-    st.markdown("Interactively analyze heat pump cycles with a Coaxial BHE")
-    
-    REFRIGERANT_NAMES = {"Tetrafluoroethane (HFC-134a)" : "R134a",
-    "Blend of R-32 and R-125 (50%/50%)" : "R410A",
-    "Difluoromethane (HFC-32)": "R32",
-    "Propane": "R290",
-    "2,3,3,3-Tetrafluoropropene": "R1234yf",
-    "Ammonia": "R717",
-	"Carbon Dioxide": "R744"}
-    
-    refrigerant = st.sidebar.selectbox(
-        "Select Refrigerant",
-        ["Carbon Dioxide", "Ammonia", "Blend of R-32 and R-125 (50%/50%)", "Difluoromethane (HFC-32)", 
-         "Propane", "2,3,3,3-Tetrafluoropropene"],
+    st.sidebar.header("Heat Pump Architecture")
+    hp_arch = st.sidebar.radio(
+        "Select Heat Pump Model",
+        [
+            "Heat Pump P-h chart Analysis",
+            "Simple Heat Pump (Simulation)",
+            "Two-Stage Heat Pump (Simulation)"
+        ],
         index=0
     )
-    refrigerant = REFRIGERANT_NAMES[refrigerant]
-
-    # Obtain critical temperature dynamically
-    T_crit_C = PropsSI('Tcrit', refrigerant) - 273.15
-    P_crit_bar = PropsSI('Pcrit', refrigerant) / 1e5
-    st.sidebar.markdown(f"**Critical Point:** {T_crit_C:.2f} °C | {P_crit_bar:.2f} bar")
-
-    # Transcritical option
-    is_transcritical = st.sidebar.checkbox("Enable Transcritical Analysis")
-    if is_transcritical:
-        st.sidebar.info("Gas Cooling enabled, please input Compressor discharge state")
-        t_gc_in = st.sidebar.slider("Compressor Discharge Temperature (°C)",
-                                    min_value=round(T_crit_C)+0.0, 
-                                    max_value=round(T_crit_C) + 50.0, 
-                                    value=T_crit_C + 25.0, 
-                                    step=0.1)
-        p_gc = st.sidebar.slider("Compressor Discharge Pressure (bar)",
-                                    min_value=round(P_crit_bar) + 0.0, 
-                                    max_value=round(P_crit_bar)+50.0, 
-                                    value=P_crit_bar+10, 
-                                    step=0.1)
-        
-    else:
-        t_gc_in = None
-        p_gc = None
-        
-    # Temperature sliders
-    # Adjust default slider max if fluid critical temp is low (e.g. CO2)
-    max_slider_cond = min(75.0, float(np.floor(T_crit_C - 0.5)))
-    default_cond = min(45.0, max_slider_cond - 2.0)
-    
-    t_cond_c = st.sidebar.slider(
-    "Condensing Temperature (°C)" if not is_transcritical else "Gas Cooler Outlet Temperature (°C)", 
-    min_value=-10.0, 
-    max_value=round(T_crit_C) - 0.5 if not is_transcritical else round(T_crit_C) + 50.0, 
-    value=max(10.0, default_cond), 
-    step=0.1
-)
-
-    if is_transcritical:
-        st.sidebar.markdown("---")
-
-	
-	# Source driven approach (constant inlet cbhe inlet)
-    use_cbhe_data = False
-    if st.session_state.get("sim_run_completed"):
-        st.sidebar.markdown("### BHE Integration")
-        use_cbhe_data = st.sidebar.checkbox("Use Transient CBHE Results", value=True)
-	
-    if use_cbhe_data:
-	   # Retrieve the final snapshot from the CBHE run
-        res = st.session_state.sim_results
-        last_T_out = res['Tout'][-1]
-        last_Q_evap = res['Q_kW'][-1]  # Heat extracted from the ground
-	   
-        pinch_dt = st.sidebar.slider("Evaporator Approach Temp ΔT (K)", 0.0, 20.0, 16.0, 0.5)
-        t_evap_c = last_T_out - pinch_dt
-	   
-        st.sidebar.success(f"**BHE Input Active:**\n"
-						  f"- BHE Outlet: {last_T_out:.2f} °C\n"
-						  f"- Evaporating at: {t_evap_c:.2f} °C\n"
-						  f"- Source Heat Available: {last_Q_evap:.2f} kW")
-    else:
-        t_evap_c = st.sidebar.slider("Evaporating Temperature (°C)", -30.0, 20.0, -5.0, 0.1)
-        heating_capacity_kw = st.sidebar.number_input("Heating Demand / Capacity (kW)", value=10.0, step=0.1)
-		
-    # Validations
-    if t_evap_c >= t_cond_c:
-        st.sidebar.error("Evaporating temperature must be lower than Condensing temperature!")
-        st.stop()
-
-    superheat_k = st.sidebar.slider("Superheating (K)", 0.0, 20.0, 0.0, 0.1)
-    subcooling_k = st.sidebar.slider("Subcooling (K)", 0.0, 15.0, 0.0, 0.1)
-
     st.sidebar.markdown("---")
-    
-    eta_is = st.sidebar.slider("Compressor Isentropic Efficiency (%)", 50, 100, 75, 1) / 100.0
 
-    st.sidebar.markdown("---")
-    st.sidebar.header("2. Sensitivity Analysis Mode")
-    sens_var = st.sidebar.selectbox(
-        "Vary Parameter for Sensitivity Chart",
-        ["Evaporating Temperature", "Condensing Temperature", "Compressor Efficiency", "Superheating"]
-    )
+    def build_ph_dome(fluid_code):
+        t_crit_k = PropsSI('Tcrit', fluid_code)
+        p_crit_bar = PropsSI('Pcrit', fluid_code) / 1e5
+        h_crit_kj = PropsSI('H', 'P', p_crit_bar * 1e5, 'Q', 0, fluid_code) / 1000.0
+        t_min_k = PropsSI('Tmin', fluid_code)
 
-    # Thermodynamic Calculation Helper
-    def get_cycle_points(ref, t_evap, t_cond, sh, sc, eff_is, trans = is_transcritical, p_gc=p_gc, t_gc=t_gc_in):
-        # Convert temperatures to Kelvin
-        T_evap_K = t_evap + 273.15
-        T_cond_K = t_cond + 273.15
-    
-        # Fetch Critical Point limits for the selected refrigerant
-        T_crit_K = PropsSI('Tcrit', ref)
-        P_crit_Pa = PropsSI('Pcrit', ref)
-    
-        # 1. Evaporator (Low Pressure side - assumed as always subcritical)
-        P_evap = PropsSI('P', 'T', T_evap_K, 'Q', 1, ref)
-        T1_K = T_evap_K + sh
-    
-        # Point 1: Compressor Inlet
-        # If Superheat is 0, explicitly use Q=1 to avoid ambiguous phase error
-        if sh < 1e-4:
-            h1 = PropsSI('H', 'P', P_evap, 'Q', 1, ref)
-            s1 = PropsSI('S', 'P', P_evap, 'Q', 1, ref)
-        else:
-            h1 = PropsSI('H', 'P', P_evap, 'T', T1_K, ref)
-            s1 = PropsSI('S', 'P', P_evap, 'T', T1_K, ref)
-    
-        # 2. High Pressure Side: Check for Transcritical mode
-        is_transcritical = T_cond_K >= (T_crit_K - 0.1)
-    
-        if trans:
-            # Transcritical mode (Gas Cooling)
-            P_cond = p_gc * 1e5 
-            T3_K = T_cond_K - sc
-            
-            # P and T decoupled (above dome)
-            h3 = PropsSI('H', 'P', P_cond, 'T', T3_K, ref)
-        else:
-            # Subcritical mode (Standard Condensation)
-            P_cond = PropsSI('P', 'T', T_cond_K, 'Q', 0, ref)
-            T3_K = T_cond_K - sc
-            
-            # Point 3: Condenser Outlet
-            # If Subcooling is 0, explicitly use Q=0 to avoid ambiguous phase error
-            if sc < 1e-4:
-                h3 = PropsSI('H', 'P', P_cond, 'Q', 0, ref)
-            else:
-                h3 = PropsSI('H', 'P', P_cond, 'T', T3_K, ref)
-    
-        # Point 2s: Ideal Compressor Outlet
-        h2s = PropsSI('H', 'P', P_cond, 'S', s1, ref)
-    
-        # Point 2: Actual Compressor Outlet
-        h2 = h1 + (h2s - h1) / eff_is
-    
-        # Point 4: Expansion Valve Outlet (Isenthalpic Expansion)
-        h4 = h3
-    
-        return {
-            'P_evap_bar': P_evap / 1e5,
-            'P_cond_bar': P_cond / 1e5,
-            'h1_kj': h1 / 1000,
-            'h2_kj': h2 / 1000,
-            'h3_kj': h3 / 1000,
-            'h4_kj': h4 / 1000,
-            'q_cond_kj': (h2 - h3) / 1000,  # Specific heating effect (kJ/kg)
-            'q_evap_kj': (h1 - h4) / 1000,  # Specific cooling effect (kJ/kg)
-            'w_comp_kj': (h2 - h1) / 1000,  # Specific compressor work (kJ/kg)
-        }
+        t_sat_range = np.linspace(max(t_min_k + 1.0, 220.0), t_crit_k - 0.05, 200)
+        h_liq, h_vap, p_sat = [], [], []
 
-
-
-    # Execute Primary Calculation
-    cycle = get_cycle_points(refrigerant, t_evap_c, t_cond_c, superheat_k, subcooling_k, eta_is)
-
-    # Key Performance Indicators
-    if use_cbhe_data:
-        mass_flow_rate = last_Q_evap / cycle['q_evap_kj']  # kg/s
-        compressor_power_kw = mass_flow_rate * cycle['w_comp_kj']
-        heating_capacity_kw = mass_flow_rate * cycle['q_cond_kj']
-    else:
-        mass_flow_rate = heating_capacity_kw / cycle['q_cond_kj']  # kg/s
-        compressor_power_kw = mass_flow_rate * cycle['w_comp_kj']
-        last_Q_evap = mass_flow_rate * cycle['q_evap_kj']
-	
-    cop_heating = cycle['q_cond_kj'] / cycle['w_comp_kj']
-    cop_cooling = cycle['q_evap_kj'] / cycle['w_comp_kj']
-
-    # Display Metrics
-    cop_threshold = 10.0
-
-    # Conditional help text
-    help_text = (
-        "⚠️ **High COP Detected:** The pressure ratio (lift) is very small, "
-        "resulting in low compressor work. Verify your evaporator and "
-        "discharge pressure inputs."
-        if cop_heating > cop_threshold
-        else "Standard calculated Coefficient of Performance for heating."
-    )
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Heating COP", f"{cop_heating:.2f}", help=help_text)
-    col2.metric("Compressor Power", f"{compressor_power_kw:.2f} kW")
-    col3.metric("Mass Flow Rate", f"{mass_flow_rate * 3600:.1f} kg/h")
-    col4.metric("Extracted Ground Heat", f"{last_Q_evap:.2f} kW")
-
-    # Tabs Layout
-    tab1, tab2, tab3 = st.tabs(["📉 P-h Diagram", "📊 Sensitivity Analysis", "🧮 State Points Table"])
-
-    with tab1:
-        # 1. Build Saturation Dome Data
-        T_crit_K = PropsSI('Tcrit', refrigerant)
-        P_crit_bar = PropsSI('Pcrit', refrigerant) / 1e5
-        h_crit_kj = PropsSI('H', 'P', P_crit_bar * 1e5, 'Q', 0, refrigerant) / 1000
-        T_min_K = PropsSI('Tmin', refrigerant)
-    
-        # Generate saturation points up close to critical temperature
-        T_sat_range = np.linspace(max(T_min_K + 1, 220), T_crit_K - 0.05, 200)
-    
-        h_fluid = []
-        h_gas = []
-        p_sat = []
-    
-        for T_sat in T_sat_range:
+        for t_sat in t_sat_range:
             try:
-                p_sat.append(PropsSI('P', 'T', T_sat, 'Q', 0, refrigerant) / 1e5) # bar
-                h_fluid.append(PropsSI('H', 'T', T_sat, 'Q', 0, refrigerant) / 1000) # kJ/kg
-                h_gas.append(PropsSI('H', 'T', T_sat, 'Q', 1, refrigerant) / 1000)   # kJ/kg
-            except:
+                p_sat.append(PropsSI('P', 'T', t_sat, 'Q', 0, fluid_code) / 1e5)
+                h_liq.append(PropsSI('H', 'T', t_sat, 'Q', 0, fluid_code) / 1000.0)
+                h_vap.append(PropsSI('H', 'T', t_sat, 'Q', 1, fluid_code) / 1000.0)
+            except Exception:
                 pass
 
-        # Append critical point to close the apex of the dome
-        h_fluid.append(h_crit_kj)
-        h_gas.append(h_crit_kj)
-        p_sat_fluid = p_sat + [P_crit_bar]
-        p_sat_gas = p_sat + [P_crit_bar]
+        h_liq.append(h_crit_kj)
+        h_vap.append(h_crit_kj)
+        p_sat_all = p_sat + [p_crit_bar]
+        return h_liq, h_vap, p_sat_all
 
-        fig = go.Figure()
-
-        # Plot Liquid Saturation Line
-        fig.add_trace(go.Scatter(
-            x=h_fluid, y=p_sat_fluid, mode='lines',
-            name='Saturated Liquid', line=dict(color='blue', width=2)
-        ))
-
-        # Plot Vapor Saturation Line
-        fig.add_trace(go.Scatter(
-            x=h_gas, y=p_sat_gas, mode='lines',
-            name='Saturated Vapor', line=dict(color='red', width=2)
-        ))
-
-        # Cycle States Loop (1 -> 2 -> 3 -> 4 -> 1)
-        cycle_h = [cycle['h1_kj'], cycle['h2_kj'], cycle['h3_kj'], cycle['h4_kj'], cycle['h1_kj']]
-        cycle_p = [cycle['P_evap_bar'], cycle['P_cond_bar'], cycle['P_cond_bar'], cycle['P_evap_bar'], cycle['P_evap_bar']]
-
-        # Plot Cycle Trajectory
-        fig.add_trace(go.Scatter(
-            x=cycle_h, y=cycle_p, mode='lines+markers+text',
-            name='Heat Pump Cycle',
-            text=['State 1 (Inlet)', 'State 2 (Outlet)', 'State 3 (Condenser Out)', 'State 4 (Evap In)', ''],
-            textposition='top right',
-            line=dict(color='black', width=3, dash='solid'),
-            marker=dict(size=8, color='black')
-        ))
-
-        # Chart Configuration
-        fig.update_layout(
-            title=f"Pressure-Enthalpy (P-h) Diagram for {refrigerant}",
-            xaxis_title="Enthalpy h (kJ/kg)",
-            yaxis_title="Pressure P (bar)",
-            height=650,
-            hovermode="closest",
-            legend=dict(x=0.02, y=0.98)
+    # --------------------------------------------------------------------------
+    # OPTION 1: SIMPLE TESPY HEAT PUMP WITH CBHE COUPLING
+    # (Evaporator -> Compressor -> Condenser -> Expansion Valve)
+    # --------------------------------------------------------------------------
+    if hp_arch == "Simple Heat Pump (Simulation)":
+        st.title("🔄 Simple TESPy Heat Pump + Coaxial BHE Analysis")
+        st.markdown(
+            "Closed single-stage **TESPy** heat pump loop (**Evaporator → Compressor → Condenser → Expansion Valve**) "
+            "coupled with the Coaxial Borehole Heat Exchanger (`CBHE`)."
         )
 
-        fig.update_xaxes(title_font=dict(size=16), tickfont=dict(size=14))
-        fig.update_yaxes(title_font=dict(size=16), tickfont=dict(size=14))
+        try:
+            from tespy.networks import Network
+            from tespy.connections import Connection
+            from tespy.components import (
+                Compressor, Valve, HeatExchanger, Source, Sink, CycleCloser
+            )
+        except ImportError:
+            st.error("TESPy library not found. Please install it using `pip install tespy`.")
+            st.stop()
 
-        st.plotly_chart(fig, use_container_width=True)
+        SIMPLE_TESPY_REFS = {
+            "Carbon Dioxide (R744)": "R744",
+            "Propane (R290)": "R290",
+            "Ammonia (R717)": "NH3",
+            "Tetrafluoroethane (R134a)": "R134a",
+            "Difluoromethane (R32)": "R32",
+            "2,3,3,3-Tetrafluoropropene (R1234yf)": "R1234yf"
+        }
 
-    with tab2:
-        st.subheader(f"Sensitivity: Heating COP vs {sens_var}")
-    
-        # Generate range based on selection
-        if sens_var == "Evaporating Temperature":
-            x_vals = np.linspace(-t_cond_c, t_cond_c, 30)
-            cops = [get_cycle_points(refrigerant, x, t_cond_c, superheat_k, subcooling_k, eta_is)['q_cond_kj'] /
-                    get_cycle_points(refrigerant, x, t_cond_c, superheat_k, subcooling_k, eta_is)['w_comp_kj'] 
-                    for x in x_vals if x < t_cond_c]
-            x_label = "Evaporating Temperature (°C)"
+        ref_label = st.sidebar.selectbox("Select Refrigerant", list(SIMPLE_TESPY_REFS.keys()), index=0)
+        ref_code = SIMPLE_TESPY_REFS[ref_label]
 
-        elif sens_var == "Condensing Temperature":
-            x_vals = np.linspace(T_crit_C, T_crit_C + 50, 30) if is_transcritical else np.linspace(0, T_crit_C -1, 30)
-            cops = [get_cycle_points(refrigerant, t_evap_c, x, superheat_k, subcooling_k, eta_is)['q_cond_kj'] /
-                    get_cycle_points(refrigerant, t_evap_c, x, superheat_k, subcooling_k, eta_is)['w_comp_kj'] 
-                    for x in x_vals if x > t_evap_c]
-            x_label = "Condensing Temperature (°C)"
+        t_crit_c = PropsSI('Tcrit', ref_code) - 273.15
+        p_crit_bar = PropsSI('Pcrit', ref_code) / 1e5
+        st.sidebar.markdown(f"**Critical Point:** {t_crit_c:.2f} °C | {p_crit_bar:.2f} bar")
+        st.sidebar.markdown("---")
 
-        elif sens_var == "Compressor Efficiency":
-            x_vals = np.linspace(0.5, 0.95, 20)
-            cops = [get_cycle_points(refrigerant, t_evap_c, t_cond_c, superheat_k, subcooling_k, x)['q_cond_kj'] /
-                    get_cycle_points(refrigerant, t_evap_c, t_cond_c, superheat_k, subcooling_k, x)['w_comp_kj'] 
-                    for x in x_vals]
-            x_label = "Isentropic Efficiency"
+        # CBHE Heat Source Coupling
+        st.sidebar.header("1. CBHE Heat Source Loop")
+        use_cbhe_simple = False
+        bhe_q_avail = None
 
-        else:  # Superheating
-            x_vals = np.linspace(0, 20, 20)
-            cops = [get_cycle_points(refrigerant, t_evap_c, t_cond_c, x, subcooling_k, eta_is)['q_cond_kj'] /
-                    get_cycle_points(refrigerant, t_evap_c, t_cond_c, x, subcooling_k, eta_is)['w_comp_kj'] 
-                    for x in x_vals]
-            x_label = "Superheating (K)"
+        if st.session_state.get("sim_run_completed"):
+            use_cbhe_simple = st.sidebar.checkbox("Couple with Transient CBHE Results", value=True, key="cbhe_simple_tespy")
 
-        # Plot Sensitivity Line Chart
-        sens_df = pd.DataFrame({x_label: x_vals[:len(cops)], "Heating COP": cops})
-    
-        sens_fig = go.Figure()
-        sens_fig.add_trace(go.Scatter(
-            x=sens_df[x_label], y=sens_df["Heating COP"],
-            mode='lines+markers', line=dict(color='firebrick', width=3)
-        ))
-        sens_fig.update_layout(
-            title=f"Impact of {sens_var} on Coefficient of Performance (COP)",
-            xaxis_title=x_label,
-            yaxis_title="COP (Heating)",
-            height=500
+        if use_cbhe_simple:
+            res = st.session_state.sim_results
+            t_src_in = float(res['Tout'][-1])
+            bhe_q_avail = float(res['Q_kW'][-1])
+            st.sidebar.success(
+                f"**CBHE Coupled:**\n"
+                f"- BHE Outlet (Source In): {t_src_in:.2f} °C\n"
+                f"- Available BHE Heat: {bhe_q_avail:.2f} kW"
+            )
+        else:
+            t_src_in = st.sidebar.slider("BHE / Source Inlet Temp (°C)", 2.0, 40.0, 12.0, 0.5)
+
+        t_src_out = st.sidebar.slider(
+            "BHE / Source Outlet Temp (°C)",
+            min_value=-5.0,
+            max_value=float(t_src_in - 1.0),
+            value=min(7.0, float(t_src_in - 2.0)),
+            step=0.5
         )
-    
-        st.plotly_chart(sens_fig, use_container_width=True)
 
-    with tab3:
-        st.subheader("Thermodynamic State Points")
-        state_data = pd.DataFrame({
-            "State Point": ["1 (Compressor In)", "2 (Compressor Out)", "3 (Expansion In)", "4 (Evaporator In)"],
-            "Pressure (bar)": [cycle['P_evap_bar'], cycle['P_cond_bar'], cycle['P_cond_bar'], cycle['P_evap_bar']],
-            "Enthalpy (kJ/kg)": [cycle['h1_kj'], cycle['h2_kj'], cycle['h3_kj'], cycle['h4_kj']]
-        })
-        st.dataframe(state_data.style.format({"Pressure (bar)": "{:.2f}", "Enthalpy (kJ/kg)": "{:.2f}"}))
+        # Condenser / Heat Sink Parameters
+        st.sidebar.header("2. Condenser & Compressor")
+        max_cond_c = min(80.0, float(np.floor(t_crit_c - 1.0)))
+        t_cond_c = st.sidebar.slider("Condensing Dew Temp (°C)", 25.0, max_cond_c, min(50.0, max_cond_c - 5.0), 0.5)
+        t_sink_in = st.sidebar.slider("Sink Return Temp (°C)", 15.0, 70.0, 35.0, 1.0)
+        t_sink_out = st.sidebar.slider("Sink Supply Temp (°C)", 25.0, 85.0, 45.0, 1.0)
 
+        if t_sink_out <= t_sink_in:
+            st.sidebar.error("Sink Supply Temp must be higher than Sink Return Temp!")
+            st.stop()
+
+        q_cond_target_kw = st.sidebar.number_input("Target Condenser Heat (kW)", 1.0, 1000.0, 20.0, 1.0)
+        eta_comp = st.sidebar.slider("Compressor Isentropic Efficiency (%)", 55, 95, 78, 1) / 100.0
+        dt_sh = st.sidebar.slider("Evaporator Superheat ΔT (K)", 0.0, 15.0, 4.0, 0.5)
+        dt_sc = st.sidebar.slider("Condenser Subcooling ΔT (K)", 0.0, 15.0, 3.0, 0.5)
+
+        @st.cache_data(show_spinner=True)
+        def run_simple_tespy_hp(
+            fluid, t_s_in, t_s_out, t_cd_dew, t_snk_in, t_snk_out,
+            q_cond_kw, eta_s, sh_k, sc_k
+        ):
+            nw = Network()
+            nw.units.set_defaults(
+                temperature="degC", pressure="bar", enthalpy="kJ/kg",
+                power="kW", heat="kW", pressure_difference="bar"
+            )
+
+            # Main refrigerant loop: Evaporator -> Compressor -> Condenser -> Expansion Valve
+            cc = CycleCloser("cycle closer")
+            evap = HeatExchanger("evaporator")
+            comp = Compressor("compressor")
+            cond = HeatExchanger("condenser")
+            valve = Valve("expansion valve")
+
+            # Heat source (CBHE) and heat sink streams
+            src_in = Source("cbhe source in")
+            src_out = Sink("cbhe source out")
+            snk_in = Source("heat sink in")
+            snk_out = Sink("heat sink out")
+
+            # Refrigerant connections:
+            # c0: CycleCloser -> Evaporator (low-pressure two-phase refrigerant in)
+            # c1: Evaporator -> Compressor (low-pressure vapor out)
+            # c2: Compressor -> Condenser (high-pressure hot vapor out)
+            # c3: Condenser -> Expansion Valve (high-pressure subcooled/sat liquid out)
+            # c4: Expansion Valve -> CycleCloser (throttled refrigerant out)
+            c0 = Connection(cc, "out1", evap, "in2", label="0")
+            c1 = Connection(evap, "out2", comp, "in1", label="1")
+            c2 = Connection(comp, "out1", cond, "in1", label="2")
+            c3 = Connection(cond, "out1", valve, "in1", label="3")
+            c4 = Connection(valve, "out1", cc, "in1", label="4")
+
+            # Secondary water loops
+            cs1 = Connection(src_in, "out1", evap, "in1", label="s1")
+            cs2 = Connection(evap, "out1", src_out, "in1", label="s2")
+
+            cw1 = Connection(snk_in, "out1", cond, "in2", label="w1")
+            cw2 = Connection(cond, "out2", snk_out, "in1", label="w2")
+
+            nw.add_conns(c0, c1, c2, c3, c4, cs1, cs2, cw1, cw2)
+
+            # Component specifications
+            evap.set_attr(pr1=0.99, pr2=0.99)
+            cond.set_attr(pr1=0.99, pr2=0.99, Q=-abs(q_cond_kw))
+            comp.set_attr(eta_s=eta_s)
+
+            # Connection specifications
+            c0.set_attr(fluid={fluid: 1.0})
+            c1.set_attr(td_dew=sh_k)
+            c3.set_attr(T=t_cd_dew - sc_k)
+
+            # Evaporation pressure derived from saturation at t_s_out - 4 K
+            t_evap_sat = t_s_out - 4.0
+            p_evap_bar = PropsSI('P', 'T', t_evap_sat + 273.15, 'Q', 1, fluid) / 1e5
+            p_cond_bar = PropsSI('P', 'T', t_cd_dew + 273.15, 'Q', 0, fluid) / 1e5
+
+            c1.set_attr(p=p_evap_bar)
+            c3.set_attr(p=p_cond_bar)
+
+            cs1.set_attr(T=t_s_in, p=2.0, fluid={"water": 1.0})
+            cs2.set_attr(T=t_s_out)
+
+            cw1.set_attr(T=t_snk_in, p=2.0, fluid={"water": 1.0})
+            cw2.set_attr(T=t_snk_out)
+
+            nw.solve("design")
+
+            q_cond_val = abs(cond.Q.val)
+            q_evap_val = abs(evap.Q.val)
+            w_comp_val = comp.P.val
+            cop_val = q_cond_val / w_comp_val
+
+            rows = []
+            for conn in nw.conns["object"]:
+                fl_name = max(conn.fluid.val, key=conn.fluid.val.get)
+                rows.append({
+                    "Conn": conn.label,
+                    "Path": f"{conn.source.label} → {conn.target.label}",
+                    "Fluid": fl_name,
+                    "Mass Flow (kg/s)": conn.m.val,
+                    "Pressure (bar)": conn.p.val,
+                    "Temp (°C)": conn.T.val,
+                    "Enthalpy (kJ/kg)": conn.h.val,
+                    "Vapor Quality (x)": conn.x.val if conn.x.val is not None else np.nan
+                })
+
+            loop_conns = {"0": c0, "1": c1, "2": c2, "3": c3, "4": c4}
+            ph_order = ["1", "2", "3", "4", "1"]
+
+            return {
+                "cop": cop_val,
+                "w_comp_kw": w_comp_val,
+                "q_cond_kw": q_cond_val,
+                "q_evap_kw": q_evap_val,
+                "m_ref_kgs": c1.m.val,
+                "m_src_kgs": cs1.m.val,
+                "df_streams": pd.DataFrame(rows),
+                "ph_h": [loop_conns[k].h.val for k in ph_order],
+                "ph_p": [loop_conns[k].p.val for k in ph_order],
+                "ph_labels": ["1 (Comp In)", "2 (Cond In)", "3 (Valve In)", "4 (Evap In)", ""]
+            }
+
+        with st.spinner("Solving simple TESPy heat pump network..."):
+            try:
+                sim_hp = run_simple_tespy_hp(
+                    ref_code, t_src_in, t_src_out, t_cond_c, t_sink_in, t_sink_out,
+                    q_cond_target_kw, eta_comp, dt_sh, dt_sc
+                )
+            except Exception as exc:
+                st.error(f"❌ TESPy Solver Error: {exc}")
+                st.info("Adjust source/sink temperatures or superheat/subcooling so heat transfer remains physically feasible.")
+                st.stop()
+
+        if use_cbhe_simple and bhe_q_avail is not None and sim_hp["q_evap_kw"] > bhe_q_avail:
+            st.warning(
+                f"⚠️ **CBHE Heat Deficit:** Evaporator requires **{sim_hp['q_evap_kw']:.2f} kW**, "
+                f"exceeding the latest CBHE extraction rate of **{bhe_q_avail:.2f} kW**."
+            )
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Heating COP", f"{sim_hp['cop']:.2f}")
+        k2.metric("Compressor Power", f"{sim_hp['w_comp_kw']:.2f} kW")
+        k3.metric("Condenser Heat", f"{sim_hp['q_cond_kw']:.2f} kW")
+        k4.metric("Evaporator Heat", f"{sim_hp['q_evap_kw']:.2f} kW")
+
+        st.markdown("---")
+        t1, t2, t3 = st.tabs(["📉 P-h Cycle Diagram", "📊 Sensitivity Sweep", "🧮 TESPy Stream Table"])
+
+        with t1:
+            h_liq, h_vap, p_sat_all = build_ph_dome(ref_code)
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=h_liq, y=p_sat_all, mode="lines", name="Saturated Liquid", line=dict(color="blue", width=2)))
+            fig.add_trace(go.Scatter(x=h_vap, y=p_sat_all, mode="lines", name="Saturated Vapor", line=dict(color="red", width=2)))
+            fig.add_trace(go.Scatter(
+                x=sim_hp["ph_h"], y=sim_hp["ph_p"],
+                mode="lines+markers+text",
+                name="Simple TESPy Loop",
+                text=sim_hp["ph_labels"],
+                textposition="top right",
+                line=dict(color="black", width=3),
+                marker=dict(size=8, color="black")
+            ))
+            fig.update_layout(
+                title=f"Simple TESPy Heat Pump P-h Diagram — {ref_label}",
+                xaxis_title="Enthalpy h (kJ/kg)",
+                yaxis_title="Pressure P (bar)",
+                yaxis_type="log",
+                height=580
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+        with t2:
+            sweep_choice = st.selectbox(
+                "Vary Parameter",
+                ["BHE / Source Inlet Temp (°C)", "Condensing Dew Temp (°C)", "Compressor Isentropic Efficiency (%)"]
+            )
+            xs, cops_out = [], []
+
+            if sweep_choice == "BHE / Source Inlet Temp (°C)":
+                for val in np.linspace(max(t_src_out + 2.0, 5.0), 30.0, 8):
+                    try:
+                        r = run_simple_tespy_hp(
+                            ref_code, float(val), t_src_out, t_cond_c, t_sink_in, t_sink_out,
+                            q_cond_target_kw, eta_comp, dt_sh, dt_sc
+                        )
+                        xs.append(val)
+                        cops_out.append(r["cop"])
+                    except Exception:
+                        pass
+            elif sweep_choice == "Condensing Dew Temp (°C)":
+                for val in np.linspace(max(t_sink_out + 2.0, 35.0), max_cond_c, 8):
+                    try:
+                        r = run_simple_tespy_hp(
+                            ref_code, t_src_in, t_src_out, float(val), t_sink_in, t_sink_out,
+                            q_cond_target_kw, eta_comp, dt_sh, dt_sc
+                        )
+                        xs.append(val)
+                        cops_out.append(r["cop"])
+                    except Exception:
+                        pass
+            else:
+                for val in np.linspace(60.0, 90.0, 8):
+                    try:
+                        r = run_simple_tespy_hp(
+                            ref_code, t_src_in, t_src_out, t_cond_c, t_sink_in, t_sink_out,
+                            q_cond_target_kw, float(val) / 100.0, dt_sh, dt_sc
+                        )
+                        xs.append(val)
+                        cops_out.append(r["cop"])
+                    except Exception:
+                        pass
+
+            fig_sw = go.Figure()
+            fig_sw.add_trace(go.Scatter(x=xs, y=cops_out, mode="lines+markers", name="COP", line=dict(color="firebrick", width=3)))
+            fig_sw.update_layout(title=f"COP Sensitivity vs. {sweep_choice}", xaxis_title=sweep_choice, yaxis_title="Heating COP", height=450)
+            st.plotly_chart(fig_sw, use_container_width=True)
+
+        with t3:
+            st.subheader("TESPy Network Connections")
+            st.dataframe(
+                sim_hp["df_streams"].style.format({
+                    "Mass Flow (kg/s)": "{:.4f}",
+                    "Pressure (bar)": "{:.2f}",
+                    "Temp (°C)": "{:.2f}",
+                    "Enthalpy (kJ/kg)": "{:.2f}",
+                    "Vapor Quality (x)": "{:.3f}"
+                }),
+                use_container_width=True
+            )
+
+    # --------------------------------------------------------------------------
+    # OPTION 2: "Heat Pump P-h chart Analysis"
+    # --------------------------------------------------------------------------
+    elif hp_arch == "Heat Pump P-h chart Analysis":
+        st.title("Heat Pump Cycle & Coaxial Borehole Heat Exchanger Analysis")
+        st.markdown("Interactively analyze heat pump cycles with a Coaxial BHE")
+
+        REFRIGERANT_NAMES = {
+            "Tetrafluoroethane (HFC-134a)": "R134a",
+            "Blend of R-32 and R-125 (50%/50%)": "R410A",
+            "Difluoromethane (HFC-32)": "R32",
+            "Propane": "R290",
+            "2,3,3,3-Tetrafluoropropene": "R1234yf",
+            "Ammonia": "R717",
+            "Carbon Dioxide": "R744"
+        }
+
+        refrigerant_label = st.sidebar.selectbox(
+            "Select Refrigerant",
+            ["Carbon Dioxide", "Ammonia", "Blend of R-32 and R-125 (50%/50%)", "Difluoromethane (HFC-32)",
+             "Propane", "2,3,3,3-Tetrafluoropropene"],
+            index=0
+        )
+        refrigerant = REFRIGERANT_NAMES[refrigerant_label]
+
+        T_crit_C = PropsSI('Tcrit', refrigerant) - 273.15
+        P_crit_bar = PropsSI('Pcrit', refrigerant) / 1e5
+        st.sidebar.markdown(f"**Critical Point:** {T_crit_C:.2f} °C | {P_crit_bar:.2f} bar")
+
+        is_transcritical = st.sidebar.checkbox("Enable Transcritical Analysis")
+        if is_transcritical:
+            st.sidebar.info("Gas Cooling enabled, please input Compressor discharge state")
+            t_gc_in = st.sidebar.slider(
+                "Compressor Discharge Temperature (°C)",
+                min_value=round(T_crit_C) + 0.0,
+                max_value=round(T_crit_C) + 50.0,
+                value=T_crit_C + 25.0,
+                step=0.1
+            )
+            p_gc = st.sidebar.slider(
+                "Compressor Discharge Pressure (bar)",
+                min_value=round(P_crit_bar) + 0.0,
+                max_value=round(P_crit_bar) + 50.0,
+                value=P_crit_bar + 10.0,
+                step=0.1
+            )
+        else:
+            t_gc_in = None
+            p_gc = None
+
+        max_slider_cond = min(75.0, float(np.floor(T_crit_C - 0.5)))
+        default_cond = min(45.0, max_slider_cond - 2.0)
+
+        t_cond_c = st.sidebar.slider(
+            "Condensing Temperature (°C)" if not is_transcritical else "Gas Cooler Outlet Temperature (°C)",
+            min_value=-10.0,
+            max_value=round(T_crit_C) - 0.5 if not is_transcritical else round(T_crit_C) + 50.0,
+            value=max(10.0, default_cond),
+            step=0.1
+        )
+
+        if is_transcritical:
+            st.sidebar.markdown("---")
+
+        use_cbhe_data = False
+        if st.session_state.get("sim_run_completed"):
+            st.sidebar.markdown("### BHE Integration")
+            use_cbhe_data = st.sidebar.checkbox("Use Transient CBHE Results", value=True, key="cbhe_prior")
+
+        if use_cbhe_data:
+            res = st.session_state.sim_results
+            last_T_out = res['Tout'][-1]
+            last_Q_evap = res['Q_kW'][-1]
+            pinch_dt = st.sidebar.slider("Evaporator Approach Temp ΔT (K)", 0.0, 20.0, 16.0, 0.5)
+            t_evap_c = last_T_out - pinch_dt
+            st.sidebar.success(
+                f"**BHE Input Active:**\n"
+                f"- BHE Outlet: {last_T_out:.2f} °C\n"
+                f"- Evaporating at: {t_evap_c:.2f} °C\n"
+                f"- Source Heat Available: {last_Q_evap:.2f} kW"
+            )
+        else:
+            t_evap_c = st.sidebar.slider("Evaporating Temperature (°C)", -30.0, 20.0, -5.0, 0.1)
+            heating_capacity_kw = st.sidebar.number_input("Heating Demand / Capacity (kW)", value=10.0, step=0.1)
+
+        if t_evap_c >= t_cond_c:
+            st.sidebar.error("Evaporating temperature must be lower than Condensing temperature!")
+            st.stop()
+
+        superheat_k = st.sidebar.slider("Superheating (K)", 0.0, 20.0, 0.0, 0.1)
+        subcooling_k = st.sidebar.slider("Subcooling (K)", 0.0, 15.0, 0.0, 0.1)
+        st.sidebar.markdown("---")
+        eta_is = st.sidebar.slider("Compressor Isentropic Efficiency (%)", 50, 100, 75, 1) / 100.0
+        st.sidebar.markdown("---")
+        st.sidebar.header("2. Sensitivity Analysis Mode")
+        sens_var = st.sidebar.selectbox(
+            "Vary Parameter for Sensitivity Chart",
+            ["Evaporating Temperature", "Condensing Temperature", "Compressor Efficiency", "Superheating"]
+        )
+
+        def get_cycle_points(ref, t_evap, t_cond, sh, sc, eff_is, trans=is_transcritical, p_gc_val=p_gc, t_gc_val=t_gc_in):
+            T_evap_K = t_evap + 273.15
+            T_cond_K = t_cond + 273.15
+
+            P_evap = PropsSI('P', 'T', T_evap_K, 'Q', 1, ref)
+            T1_K = T_evap_K + sh
+
+            if sh < 1e-4:
+                h1 = PropsSI('H', 'P', P_evap, 'Q', 1, ref)
+                s1 = PropsSI('S', 'P', P_evap, 'Q', 1, ref)
+            else:
+                h1 = PropsSI('H', 'P', P_evap, 'T', T1_K, ref)
+                s1 = PropsSI('S', 'P', P_evap, 'T', T1_K, ref)
+
+            if trans:
+                P_cond = p_gc_val * 1e5
+                T3_K = T_cond_K - sc
+                h3 = PropsSI('H', 'P', P_cond, 'T', T3_K, ref)
+            else:
+                P_cond = PropsSI('P', 'T', T_cond_K, 'Q', 0, ref)
+                T3_K = T_cond_K - sc
+                if sc < 1e-4:
+                    h3 = PropsSI('H', 'P', P_cond, 'Q', 0, ref)
+                else:
+                    h3 = PropsSI('H', 'P', P_cond, 'T', T3_K, ref)
+
+            h2s = PropsSI('H', 'P', P_cond, 'S', s1, ref)
+            h2 = h1 + (h2s - h1) / eff_is
+            h4 = h3
+
+            return {
+                'P_evap_bar': P_evap / 1e5,
+                'P_cond_bar': P_cond / 1e5,
+                'h1_kj': h1 / 1000,
+                'h2_kj': h2 / 1000,
+                'h3_kj': h3 / 1000,
+                'h4_kj': h4 / 1000,
+                'q_cond_kj': (h2 - h3) / 1000,
+                'q_evap_kj': (h1 - h4) / 1000,
+                'w_comp_kj': (h2 - h1) / 1000,
+            }
+
+        cycle = get_cycle_points(refrigerant, t_evap_c, t_cond_c, superheat_k, subcooling_k, eta_is)
+
+        if use_cbhe_data:
+            mass_flow_rate = last_Q_evap / cycle['q_evap_kj']
+            compressor_power_kw = mass_flow_rate * cycle['w_comp_kj']
+            heating_capacity_kw = mass_flow_rate * cycle['q_cond_kj']
+        else:
+            mass_flow_rate = heating_capacity_kw / cycle['q_cond_kj']
+            compressor_power_kw = mass_flow_rate * cycle['w_comp_kj']
+            last_Q_evap = mass_flow_rate * cycle['q_evap_kj']
+
+        cop_heating = cycle['q_cond_kj'] / cycle['w_comp_kj']
+        cop_threshold = 10.0
+
+        help_text = (
+            "⚠️ **High COP Detected:** The pressure ratio (lift) is very small, "
+            "resulting in low compressor work. Verify your evaporator and "
+            "discharge pressure inputs."
+            if cop_heating > cop_threshold
+            else "Standard calculated Coefficient of Performance for heating."
+        )
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Heating COP", f"{cop_heating:.2f}", help=help_text)
+        col2.metric("Compressor Power", f"{compressor_power_kw:.2f} kW")
+        col3.metric("Mass Flow Rate", f"{mass_flow_rate * 3600:.1f} kg/h")
+        col4.metric("Extracted Ground Heat", f"{last_Q_evap:.2f} kW")
+
+        tab1, tab2, tab3 = st.tabs(["📉 P-h Diagram", "📊 Sensitivity Analysis", "🧮 State Points Table"])
+
+        with tab1:
+            h_fluid, h_gas, p_sat_all = build_ph_dome(refrigerant)
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=h_fluid, y=p_sat_all, mode='lines', name='Saturated Liquid', line=dict(color='blue', width=2)))
+            fig.add_trace(go.Scatter(x=h_gas, y=p_sat_all, mode='lines', name='Saturated Vapor', line=dict(color='red', width=2)))
+
+            cycle_h = [cycle['h1_kj'], cycle['h2_kj'], cycle['h3_kj'], cycle['h4_kj'], cycle['h1_kj']]
+            cycle_p = [cycle['P_evap_bar'], cycle['P_cond_bar'], cycle['P_cond_bar'], cycle['P_evap_bar'], cycle['P_evap_bar']]
+
+            fig.add_trace(go.Scatter(
+                x=cycle_h, y=cycle_p, mode='lines+markers+text',
+                name='Heat Pump Cycle',
+                text=['State 1 (Inlet)', 'State 2 (Outlet)', 'State 3 (Condenser Out)', 'State 4 (Evap In)', ''],
+                textposition='top right',
+                line=dict(color='black', width=3, dash='solid'),
+                marker=dict(size=8, color='black')
+            ))
+            fig.update_layout(
+                title=f"Pressure-Enthalpy (P-h) Diagram for {refrigerant}",
+                xaxis_title="Enthalpy h (kJ/kg)",
+                yaxis_title="Pressure P (bar)",
+                height=650,
+                hovermode="closest",
+                legend=dict(x=0.02, y=0.98)
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+        with tab2:
+            st.subheader(f"Sensitivity: Heating COP vs {sens_var}")
+            if sens_var == "Evaporating Temperature":
+                x_vals = np.linspace(-t_cond_c, t_cond_c, 30)
+                cops = [
+                    get_cycle_points(refrigerant, x, t_cond_c, superheat_k, subcooling_k, eta_is)['q_cond_kj'] /
+                    get_cycle_points(refrigerant, x, t_cond_c, superheat_k, subcooling_k, eta_is)['w_comp_kj']
+                    for x in x_vals if x < t_cond_c
+                ]
+                x_label = "Evaporating Temperature (°C)"
+            elif sens_var == "Condensing Temperature":
+                x_vals = np.linspace(T_crit_C, T_crit_C + 50, 30) if is_transcritical else np.linspace(0, T_crit_C - 1, 30)
+                cops = [
+                    get_cycle_points(refrigerant, t_evap_c, x, superheat_k, subcooling_k, eta_is)['q_cond_kj'] /
+                    get_cycle_points(refrigerant, t_evap_c, x, superheat_k, subcooling_k, eta_is)['w_comp_kj']
+                    for x in x_vals if x > t_evap_c
+                ]
+                x_label = "Condensing Temperature (°C)"
+            elif sens_var == "Compressor Efficiency":
+                x_vals = np.linspace(0.5, 0.95, 20)
+                cops = [
+                    get_cycle_points(refrigerant, t_evap_c, t_cond_c, superheat_k, subcooling_k, x)['q_cond_kj'] /
+                    get_cycle_points(refrigerant, t_evap_c, t_cond_c, superheat_k, subcooling_k, x)['w_comp_kj']
+                    for x in x_vals
+                ]
+                x_label = "Isentropic Efficiency"
+            else:
+                x_vals = np.linspace(0, 20, 20)
+                cops = [
+                    get_cycle_points(refrigerant, t_evap_c, t_cond_c, x, subcooling_k, eta_is)['q_cond_kj'] /
+                    get_cycle_points(refrigerant, t_evap_c, t_cond_c, x, subcooling_k, eta_is)['w_comp_kj']
+                    for x in x_vals
+                ]
+                x_label = "Superheating (K)"
+
+            sens_df = pd.DataFrame({x_label: x_vals[:len(cops)], "Heating COP": cops})
+            sens_fig = go.Figure()
+            sens_fig.add_trace(go.Scatter(
+                x=sens_df[x_label], y=sens_df["Heating COP"],
+                mode='lines+markers', line=dict(color='firebrick', width=3)
+            ))
+            sens_fig.update_layout(
+                title=f"Impact of {sens_var} on Coefficient of Performance (COP)",
+                xaxis_title=x_label,
+                yaxis_title="COP (Heating)",
+                height=500
+            )
+            st.plotly_chart(sens_fig, use_container_width=True)
+
+        with tab3:
+            st.subheader("Thermodynamic State Points")
+            state_data = pd.DataFrame({
+                "State Point": ["1 (Compressor In)", "2 (Compressor Out)", "3 (Expansion In)", "4 (Evaporator In)"],
+                "Pressure (bar)": [cycle['P_evap_bar'], cycle['P_cond_bar'], cycle['P_cond_bar'], cycle['P_evap_bar']],
+                "Enthalpy (kJ/kg)": [cycle['h1_kj'], cycle['h2_kj'], cycle['h3_kj'], cycle['h4_kj']]
+            })
+            st.dataframe(state_data.style.format({"Pressure (bar)": "{:.2f}", "Enthalpy (kJ/kg)": "{:.2f}"}))
+
+    # --------------------------------------------------------------------------
+    # OPTION 3: TWO-STAGE TESPY HEAT PUMP
+    # --------------------------------------------------------------------------
+    else:
+        st.title("♨️ Two-Stage Heat Pump & Coaxial BHE Analysis (TESPy)")
+        st.markdown("Simulate a two-stage industrial heat pump with intercooling and consumer loop using **TESPy**, coupled with the Coaxial BHE.")
+
+        try:
+            from tespy.networks import Network
+            from tespy.connections import Connection
+            from tespy.components import (
+                Valve, Drum, HeatExchanger, Source, Sink, MovingBoundaryHeatExchanger,
+                Compressor, Splitter, Merge, Pump, CycleCloser, SimpleHeatExchanger
+            )
+            from tespy.tools.characteristics import CharLine
+            from tespy.tools.characteristics import load_default_char as ldc
+        except ImportError:
+            st.error("TESPy library not found. Please install it using `pip install tespy`.")
+            st.stop()
+
+        REFRIGERANT_NAMES = {
+            "Ammonia (R717)": "NH3",
+            "Propane (R290)": "R290",
+            "Tetrafluoroethane (R134a)": "R134a",
+            "Difluoromethane (R32)": "R32",
+            "2,3,3,3-Tetrafluoropropene (R1234yf)": "R1234yf"
+        }
+
+        selected_ref_label = st.sidebar.selectbox("Select Working Fluid", list(REFRIGERANT_NAMES.keys()), index=0)
+        working_fluid = REFRIGERANT_NAMES[selected_ref_label]
+
+        T_crit_C = PropsSI('Tcrit', working_fluid) - 273.15
+        P_crit_bar = PropsSI('Pcrit', working_fluid) / 1e5
+        st.sidebar.markdown(f"**Critical Point:** {T_crit_C:.2f} °C | {P_crit_bar:.2f} bar")
+        st.sidebar.markdown("---")
+
+        st.sidebar.header("1. Heat Source (Evaporator Side)")
+        use_cbhe_data = False
+        if st.session_state.get("sim_run_completed"):
+            use_cbhe_data = st.sidebar.checkbox("Use Transient CBHE Results", value=True, key="cbhe_tespy")
+
+        if use_cbhe_data:
+            res = st.session_state.sim_results
+            t_source_in = float(res['Tout'][-1])
+            bhe_q_avail = float(res['Q_kW'][-1])
+            st.sidebar.success(
+                f"**BHE Input Active:**\n"
+                f"- BHE Outlet Temp: {t_source_in:.2f} °C\n"
+                f"- BHE Extracted Heat: {bhe_q_avail:.2f} kW"
+            )
+        else:
+            t_source_in = st.sidebar.slider("Heat Source Inlet Temp (°C)", 5.0, 45.0, 15.0, 0.5)
+
+        t_source_out = st.sidebar.slider(
+            "Heat Source Outlet Temp (°C)",
+            min_value=-5.0,
+            max_value=float(t_source_in - 1.0),
+            value=min(9.0, float(t_source_in - 2.0)),
+            step=0.5
+        )
+
+        st.sidebar.header("2. Consumer Loop (Condenser Side)")
+        q_consumer_kw = st.sidebar.number_input("Consumer Heating Demand (kW)", 10.0, 2000.0, 230.0, step=10.0)
+        t_cons_return = st.sidebar.slider("Consumer Return Temp (°C)", 20.0, 80.0, 60.0, 1.0)
+        t_cons_supply = st.sidebar.slider("Consumer Supply Temp (°C)", 40.0, 110.0, 90.0, 1.0)
+
+        if t_cons_supply <= t_cons_return:
+            st.sidebar.error("Consumer Supply Temp must be higher than Return Temp!")
+            st.stop()
+
+        st.sidebar.header("3. Cycle Design Parameters")
+        eta_comp = st.sidebar.slider("Compressor Isentropic Efficiency (%)", 60, 95, 80, 1) / 100.0
+        td_pinch_cd = st.sidebar.slider("Condenser Pinch ΔT (K)", 2.0, 20.0, 10.0, 0.5)
+        ttd_l_ev = st.sidebar.slider("Evaporator Lower Terminal ΔT (K)", 2.0, 15.0, 5.0, 0.5)
+        ttd_u_su = st.sidebar.slider("Superheater Upper Terminal ΔT (K)", 2.0, 15.0, 5.0, 0.5)
+        t_ic_out = st.sidebar.slider("Intercooler Cooling Water Out (°C)", 15.0, 50.0, 30.0, 1.0)
+        run_offdesign = st.sidebar.checkbox("Run Off-Design Simulation", value=True)
+
+        @st.cache_data(show_spinner=True)
+        def run_tespy_heat_pump(
+            fluid, t_src_in, t_src_out, q_cons, t_ret, t_sup,
+            eta_s, pinch_cd, ttd_ev, ttd_su, t_ic, offdesign_flag
+        ):
+            nw = Network()
+            nw.units.set_defaults(
+                temperature="degC", pressure="bar", enthalpy="kJ/kg",
+                power="kW", heat="kW", pressure_difference="bar"
+            )
+
+            c_in = Source("cycle inlet")
+            cd = MovingBoundaryHeatExchanger("condenser")
+            va = Sink("valve dummy")
+            cons_closer = CycleCloser("consumer cycle closer")
+            rp = Pump("recirculation pump")
+            cons = SimpleHeatExchanger("consumer")
+
+            c0 = Connection(c_in, "out1", cd, "in1", label="0")
+            c1 = Connection(cd, "out1", va, "in1", label="1")
+
+            c20 = Connection(cons_closer, "out1", rp, "in1", label="20")
+            c21 = Connection(rp, "out1", cd, "in2", label="21")
+            c22 = Connection(cd, "out2", cons, "in1", label="22")
+            c23 = Connection(cons, "out1", cons_closer, "in1", label="23")
+
+            nw.add_conns(c0, c1, c20, c21, c22, c23)
+
+            cd.set_attr(pr1=0.99, pr2=0.99)
+            rp.set_attr(eta_s=0.75)
+            cons.set_attr(pr=0.99, Q=-abs(q_cons))
+
+            t_crit_fluid = PropsSI("Tcrit", fluid) - 273.15
+            t_dew_init = min(t_sup + 5.0, t_crit_fluid - 5.0)
+
+            c0.set_attr(T=t_dew_init + 40.0, T_dew=t_dew_init, fluid={fluid: 1})
+            c1.set_attr(x=0)
+            c20.set_attr(T=t_ret, p=2.0, fluid={"water": 1})
+            c22.set_attr(T=t_sup)
+            nw.solve("design")
+
+            amb_in = Source("source ambient")
+            amb_out = Sink("sink ambient")
+            va = Valve("valve")
+            dr = Drum("drum")
+            ev = HeatExchanger("evaporator")
+            su = HeatExchanger("superheater")
+            cp1_sink = Sink("compressor 1 dummy")
+
+            nw.del_conns(c1)
+            c1 = Connection(cd, "out1", va, "in1", label="1")
+            c2 = Connection(va, "out1", dr, "in1", label="2")
+            c3 = Connection(dr, "out1", ev, "in2", label="3")
+            c4 = Connection(ev, "out2", dr, "in2", label="4")
+            c5 = Connection(dr, "out2", su, "in2", label="5")
+            c6 = Connection(su, "out2", cp1_sink, "in1", label="6")
+            nw.add_conns(c1, c2, c3, c4, c5, c6)
+
+            c17 = Connection(amb_in, "out1", su, "in1", label="17")
+            c18 = Connection(su, "out1", ev, "in1", label="18")
+            c19 = Connection(ev, "out1", amb_out, "in1", label="19")
+            nw.add_conns(c17, c18, c19)
+
+            ev.set_attr(pr1=0.99)
+            su.set_attr(pr1=0.99, pr2=0.99)
+
+            c1.set_attr(x=0)
+            c4.set_attr(x=0.9, T=t_src_out - ttd_ev)
+            c6.set_attr(td_dew=5)
+
+            c17.set_attr(T=t_src_in, fluid={"water": 1})
+            c19.set_attr(T=t_src_out, p=1.013)
+            nw.solve("design")
+
+            p_cond_val = c1.p.val
+            p_evap_val = c5.p.val
+            h_evap_val = c5.h.val
+
+            if np.isnan(p_cond_val) or np.isnan(p_evap_val) or np.isnan(h_evap_val):
+                raise ValueError(
+                    f"Pre-solve failed to initialize pressures (p_cond={p_cond_val}, p_evap={p_evap_val}). "
+                    "Check that source/sink temperatures are within the fluid's two-phase dome."
+                )
+
+            cp1 = Compressor("compressor 1")
+            cp2 = Compressor("compressor 2")
+            ic = HeatExchanger("intermittent cooling")
+            hsp = Pump("heat source pump")
+            sp = Splitter("splitter")
+            me = Merge("merge")
+            cv = Valve("control valve")
+            hs = Source("ambient intake")
+            cc = CycleCloser("heat pump cycle closer")
+
+            nw.del_conns(c0, c6, c17)
+            c6 = Connection(su, "out2", cp1, "in1", label="6")
+            c7 = Connection(cp1, "out1", ic, "in1", label="7")
+            c8 = Connection(ic, "out1", cp2, "in1", label="8")
+            c9 = Connection(cp2, "out1", cc, "in1", label="9")
+            c0 = Connection(cc, "out1", cd, "in1", label="0")
+
+            c11 = Connection(hs, "out1", hsp, "in1", label="11")
+            c12 = Connection(hsp, "out1", sp, "in1", label="12")
+            c13 = Connection(sp, "out1", ic, "in2", label="13")
+            c14 = Connection(ic, "out2", me, "in1", label="14")
+            c15 = Connection(sp, "out2", cv, "in1", label="15")
+            c16 = Connection(cv, "out1", me, "in2", label="16")
+            c17 = Connection(me, "out1", su, "in1", label="17")
+            nw.add_conns(c6, c7, c8, c9, c0, c11, c12, c13, c14, c15, c16, c17)
+
+            pr = (p_cond_val / p_evap_val) ** 0.5
+            cp1.set_attr(pr=pr)
+            ic.set_attr(pr1=0.99, pr2=0.98)
+            hsp.set_attr(eta_s=0.75)
+
+            c0.set_attr(T_dew=t_dew_init, fluid={fluid: 1})
+            c6.set_attr(td_dew=5)
+            c8.set_attr(td_dew=5)
+            c7.set_attr(h=h_evap_val * 1.15)
+            c9.set_attr(h=h_evap_val * 1.25)
+            c11.set_attr(p=1.013, T=t_src_in, fluid={"water": 1})
+            c14.set_attr(T=t_ic)
+            nw.solve("design")
+
+            c0.set_attr(T_dew=None)
+            cd.set_attr(td_pinch=pinch_cd)
+            c4.set_attr(T=None)
+            ev.set_attr(ttd_l=ttd_ev)
+            c6.set_attr(td_dew=None)
+            su.set_attr(ttd_u=ttd_su)
+            c7.set_attr(h=None)
+            cp1.set_attr(eta_s=eta_s)
+            c9.set_attr(h=None)
+            cp2.set_attr(eta_s=eta_s)
+            c8.set_attr(h=None, td_dew=4)
+            nw.solve("design")
+
+            design_path = os.path.join(tempfile.gettempdir(), "tespy_hp_design_state")
+            nw.save(design_path)
+
+            if offdesign_flag:
+                cp1.set_attr(design=["eta_s"], offdesign=["eta_s_char"])
+                cp2.set_attr(design=["eta_s"], offdesign=["eta_s_char"])
+                rp.set_attr(design=["eta_s"], offdesign=["eta_s_char"])
+                hsp.set_attr(design=["eta_s"], offdesign=["eta_s_char"])
+                cons.set_attr(design=["pr"], offdesign=["zeta_d4"])
+                cd.set_attr(
+                    design=["pr2", "td_pinch"], offdesign=["zeta2_d4", "UA_cecchinato"],
+                    alpha_ratio=1, area_ratio=1, re_exp_cold=0.8, re_exp_hot=0.50
+                )
+                UA_char1 = ldc("HeatExchanger", "UA_char1", "DEFAULT", CharLine)
+                UA_char2 = ldc("HeatExchanger", "UA_char2", "EVAPORATING FLUID", CharLine)
+                ev.set_attr(UA_char1=UA_char1, UA_char2=UA_char2, design=["pr1", "ttd_l"], offdesign=["zeta1_d4", "UA_char"])
+                su.set_attr(design=["pr1", "pr2", "ttd_u"], offdesign=["zeta1_d4", "zeta2_d4", "UA_char"])
+                ic.set_attr(design=["pr1", "pr2"], offdesign=["zeta1_d4", "zeta2_d4", "UA_char"])
+                c14.set_attr(design=["T"])
+                nw.solve("offdesign", design_path=design_path)
+
+            q_cond_kw = abs(cd.Q.val)
+            q_evap_kw = abs(ev.Q.val) + abs(su.Q.val)
+            p_cp1_kw = cp1.P.val
+            p_cp2_kw = cp2.P.val
+            p_pumps_kw = rp.P.val + hsp.P.val
+            p_total_kw = p_cp1_kw + p_cp2_kw + p_pumps_kw
+            cop_sys = q_cond_kw / p_total_kw
+            cop_comp_only = q_cond_kw / (p_cp1_kw + p_cp2_kw)
+
+            conn_rows = []
+            for conn in nw.conns["object"]:
+                fluid_name = max(conn.fluid.val, key=conn.fluid.val.get)
+                conn_rows.append({
+                    "Connection": conn.label,
+                    "From -> To": f"{conn.source.label} → {conn.target.label}",
+                    "Fluid": fluid_name,
+                    "Mass Flow (kg/s)": conn.m.val,
+                    "Pressure (bar)": conn.p.val,
+                    "Temp (°C)": conn.T.val,
+                    "Enthalpy (kJ/kg)": conn.h.val,
+                    "Vapor Quality (x)": conn.x.val if conn.x.val is not None else np.nan
+                })
+
+            ref_labels = ["6", "7", "8", "9", "0", "1", "2", "3", "5", "6"]
+            ref_map = {c.label: c for c in nw.conns["object"]}
+            ph_names = [f"State {lbl}" for lbl in ref_labels]
+            ph_names[-1] = ""
+
+            return {
+                "q_cond_kw": q_cond_kw,
+                "q_evap_kw": q_evap_kw,
+                "p_cp1_kw": p_cp1_kw,
+                "p_cp2_kw": p_cp2_kw,
+                "p_pumps_kw": p_pumps_kw,
+                "p_total_kw": p_total_kw,
+                "cop_sys": cop_sys,
+                "cop_comp_only": cop_comp_only,
+                "m_ref_kgs": c0.m.val,
+                "df_conns": pd.DataFrame(conn_rows),
+                "ph_h": [ref_map[lbl].h.val for lbl in ref_labels],
+                "ph_p": [ref_map[lbl].p.val for lbl in ref_labels],
+                "ph_names": ph_names
+            }
+
+        with st.spinner("Solving TESPy two-stage heat pump network..."):
+            try:
+                hp_res = run_tespy_heat_pump(
+                    working_fluid, t_source_in, t_source_out, q_consumer_kw,
+                    t_cons_return, t_cons_supply, eta_comp, td_pinch_cd,
+                    ttd_l_ev, ttd_u_su, t_ic_out, run_offdesign
+                )
+            except Exception as e:
+                st.error(f"❌ TESPy Solver Error: {e}")
+                st.info("Tip: Try adjusting the temperature levels so pinch points remain physically valid.")
+                st.stop()
+
+        if use_cbhe_data and hp_res["q_evap_kw"] > bhe_q_avail:
+            st.warning(
+                f"⚠️ **BHE Thermal Deficit:** The heat pump evaporator requires **{hp_res['q_evap_kw']:.2f} kW**, "
+                f"which exceeds the single CBHE extraction rate of **{bhe_q_avail:.2f} kW** "
+                f"(~{int(np.ceil(hp_res['q_evap_kw'] / max(bhe_q_avail, 0.1)))} boreholes needed in parallel)."
+            )
+
+        col1, col2, col3, col4, col5 = st.columns(5)
+        col1.metric("System COP (incl. Pumps)", f"{hp_res['cop_sys']:.2f}", f"Comp COP: {hp_res['cop_comp_only']:.2f}")
+        col2.metric("Total Power Input", f"{hp_res['p_total_kw']:.2f} kW", f"Pumps: {hp_res['p_pumps_kw']:.2f} kW")
+        col3.metric("Condenser Heat Output", f"{hp_res['q_cond_kw']:.2f} kW")
+        col4.metric("Evaporator + SH Heat", f"{hp_res['q_evap_kw']:.2f} kW")
+        col5.metric("Refrigerant Flow", f"{hp_res['m_ref_kgs'] * 3600:.1f} kg/h")
+
+        st.markdown("---")
+        tab1, tab2, tab3 = st.tabs(["📉 P-h Cycle Diagram", "📊 Parametric Sensitivity", "🧮 TESPy Stream Table"])
+
+        with tab1:
+            h_fluid, h_gas, p_sat_all = build_ph_dome(working_fluid)
+            fig_ph = go.Figure()
+            fig_ph.add_trace(go.Scatter(x=h_fluid, y=p_sat_all, mode='lines', name='Saturated Liquid', line=dict(color='blue', width=2)))
+            fig_ph.add_trace(go.Scatter(x=h_gas, y=p_sat_all, mode='lines', name='Saturated Vapor', line=dict(color='red', width=2)))
+            fig_ph.add_trace(go.Scatter(
+                x=hp_res["ph_h"], y=hp_res["ph_p"],
+                mode='lines+markers+text',
+                name='Two-Stage Cycle (TESPy)',
+                text=hp_res["ph_names"],
+                textposition='top right',
+                line=dict(color='black', width=3),
+                marker=dict(size=8, color='black')
+            ))
+            fig_ph.update_layout(
+                title=f"Pressure-Enthalpy (P-h) Diagram — {selected_ref_label}",
+                xaxis_title="Enthalpy h (kJ/kg)",
+                yaxis_title="Pressure P (bar)",
+                yaxis_type="log",
+                height=620,
+                hovermode="closest"
+            )
+            st.plotly_chart(fig_ph, use_container_width=True)
+
+        with tab2:
+            st.subheader("Parametric Sensitivity on System COP")
+            sens_choice = st.selectbox(
+                "Select Parameter to Sweep",
+                ["Heat Source Inlet Temperature (°C)", "Consumer Supply Temperature (°C)", "Compressor Isentropic Efficiency (%)"]
+            )
+            x_vals, y_cops, y_power = [], [], []
+
+            if sens_choice == "Heat Source Inlet Temperature (°C)":
+                sweep_range = np.linspace(max(t_source_out + 1.5, 8.0), 40.0, 8)
+                for val in sweep_range:
+                    try:
+                        r = run_tespy_heat_pump(
+                            working_fluid, float(val), t_source_out, q_consumer_kw,
+                            t_cons_return, t_cons_supply, eta_comp, td_pinch_cd,
+                            ttd_l_ev, ttd_u_su, t_ic_out, False
+                        )
+                        x_vals.append(val)
+                        y_cops.append(r["cop_sys"])
+                        y_power.append(r["p_total_kw"])
+                    except Exception:
+                        pass
+            elif sens_choice == "Consumer Supply Temperature (°C)":
+                sweep_range = np.linspace(t_cons_return + 10.0, 105.0, 8)
+                for val in sweep_range:
+                    try:
+                        r = run_tespy_heat_pump(
+                            working_fluid, t_source_in, t_source_out, q_consumer_kw,
+                            t_cons_return, float(val), eta_comp, td_pinch_cd,
+                            ttd_l_ev, ttd_u_su, t_ic_out, False
+                        )
+                        x_vals.append(val)
+                        y_cops.append(r["cop_sys"])
+                        y_power.append(r["p_total_kw"])
+                    except Exception:
+                        pass
+            else:
+                sweep_range = np.linspace(65, 92, 8)
+                for val in sweep_range:
+                    try:
+                        r = run_tespy_heat_pump(
+                            working_fluid, t_source_in, t_source_out, q_consumer_kw,
+                            t_cons_return, t_cons_supply, float(val) / 100.0, td_pinch_cd,
+                            ttd_l_ev, ttd_u_su, t_ic_out, False
+                        )
+                        x_vals.append(val)
+                        y_cops.append(r["cop_sys"])
+                        y_power.append(r["p_total_kw"])
+                    except Exception:
+                        pass
+
+            fig_sens = make_subplots(specs=[[{"secondary_y": True}]])
+            fig_sens.add_trace(
+                go.Scatter(x=x_vals, y=y_cops, name="System COP", mode="lines+markers", line=dict(color="firebrick", width=3)),
+                secondary_y=False
+            )
+            fig_sens.add_trace(
+                go.Scatter(x=x_vals, y=y_power, name="Total Power (kW)", mode="lines+markers", line=dict(color="royalblue", width=2, dash="dash")),
+                secondary_y=True
+            )
+            fig_sens.update_xaxes(title_text=sens_choice)
+            fig_sens.update_yaxes(title_text="System COP", secondary_y=False)
+            fig_sens.update_yaxes(title_text="Total Power Input (kW)", secondary_y=True)
+            fig_sens.update_layout(height=480, title=f"Sensitivity Analysis: {sens_choice}")
+            st.plotly_chart(fig_sens, use_container_width=True)
+
+        with tab3:
+            st.subheader("TESPy Network Connection Results")
+            st.dataframe(
+                hp_res["df_conns"].style.format({
+                    "Mass Flow (kg/s)": "{:.4f}",
+                    "Pressure (bar)": "{:.2f}",
+                    "Temp (°C)": "{:.2f}",
+                    "Enthalpy (kJ/kg)": "{:.2f}",
+                    "Vapor Quality (x)": "{:.3f}"
+                }),
+                use_container_width=True
+            )
 
 
 
