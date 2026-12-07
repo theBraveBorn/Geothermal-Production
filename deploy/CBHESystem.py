@@ -97,11 +97,14 @@ class CoaxialBHE:
         z_physical = np.linspace(0, self.H, self.N)
         z_eq_array = z_physical / self.H
         
-        # 1. Dynamically calculate derivative of soil temperature
-        if isinstance(T_gb_func, CubicSpline):
+        # 1. Dynamically calculate the derivative of the soil temperature
+        if hasattr(T_gb_func, 'derivative'):
             dT_gb_dz_func = T_gb_func.derivative()
+            dT_vals = dT_gb_dz_func(z_physical)
         else:
-            dT_gb_dz_func = lambda z: self.params['grad_T'] * np.cos(self.alpha)
+            # Robust fallback: use numpy gradient for arbitrary temperature functions
+            T_vals = T_gb_func(z_physical)
+            dT_vals = np.gradient(T_vals, z_physical)
             
         T_eqb_array = (T_gb_func(z_physical) - self.params['T_rs']) / (self.params['T_in'] - self.params['T_rs'])
         dT_eqb_dzeq_array = (dT_gb_dz_func(z_physical) * self.H) / (self.params['T_in'] - self.params['T_rs'])
@@ -175,9 +178,16 @@ class SoilModel:
         self.y0 = self.params.get('y0', 0.0)
         self.response_cache = {}
 
+    def get_undisturbed_T(self, z):
+        """Calculates undisturbed ground temperature at axial position z with custom ground temperature profile"""
+        depth = z * np.cos(self.alpha)
+        if 'T_ground_func' in self.params:
+            return self.params['T_ground_func'](depth)
+        return self.params['T_surface'] + self.params['grad_T'] * depth
+    
     def calculate_theta_2_constant(self, z_array, t):
         """Exact, steady-state geothermal gradient profile"""
-        return self.params['T_surface'] + self.params['grad_T'] * z_array * np.cos(self.alpha)
+        return self.get_undisturbed_T(z_array)
 
     def calculate_unit_response(self, z_eval, z_i, z_ip1, t):
         """Thermal response at z_eval to a 1 W/m pulse between z_i and z_ip1"""
@@ -235,10 +245,16 @@ class CBHESystem:
         self.N = params['N']
         dz = params['H'] / self.N
         self.z_nodes = np.linspace(dz/2, params['H'] - dz/2, self.N)
-        self.T_b_current = params['T_surface'] + params['grad_T'] * self.z_nodes * np.cos(self.alpha)
+        self.T_b_current = self.get_undisturbed_T(self.z_nodes)
 
-    def execute_time_step(self, dt_seconds, current_time):
-        """Executes a single transient solver iteration"""
+    def get_undisturbed_T(self, z):
+        """Calculates undisturbed ground temperature at axial position z"""
+        depth = z * np.cos(self.alpha)
+        if 'T_ground_func' in self.params:
+            return params['T_ground_func'](depth)
+        return self.params['T_surface'] + self.params['grad_T'] * depth
+
+    def _create_spline(self):
         z_ext = np.zeros(self.N + 2)
         z_ext[1:-1] = self.z_nodes
         z_ext[0] = 0.0
@@ -247,20 +263,24 @@ class CBHESystem:
         T_ext = np.zeros(self.N + 2)
         T_ext[1:-1] = self.T_b_current
         
-        T_ext[0] = self.T_b_current[0] - self.params['grad_T'] * (self.z_nodes[0] - 0) * np.cos(self.alpha)
-        T_ext[-1] = self.T_b_current[-1] + self.params['grad_T'] * (self.params['H'] - self.z_nodes[-1]) * np.cos(self.alpha)
-
-        def T_gb_func(z):
-            f = CubicSpline(z_ext, T_ext)
-            return f(z)
-            
-        z_fluid, T_eq1, T_eq2 = self.fluid_model.calculate_equivalent_temperatures(T_gb_func)
+        
+        T_ext[0] = self.T_b_current[0]
+        T_ext[-1] = self.T_b_current[-1]
+        
+        return CubicSpline(z_ext, T_ext, bc_type='natural')
+        
+    
+    def execute_time_step(self, dt_seconds, current_time):
+        """Executes a single transient solver iteration"""
+        f = self._create_spline() 
+        
+        z_fluid, T_eq1, T_eq2 = self.fluid_model.calculate_equivalent_temperatures(f)
         _, T_f1, T_f2 = self.fluid_model.calculate_fluid_temperatures(T_eq1, T_eq2)
         
         T_annulus_fluid = T_f1 if self.fluid_model.delta == 1 else T_f2 
         T_annulus_segmented = np.interp(self.z_nodes, z_fluid, T_annulus_fluid)
         
-        q_current = (T_annulus_segmented - self.T_b_current) / (self.rb + self.r12)
+        q_current = (T_annulus_segmented - self.T_b_current) / (self.rb)
         
         self.time_history.append(current_time)
         self.q_history.append(q_current)
@@ -287,6 +307,6 @@ class CBHESystem:
         self.T_b_current = T_b_new
         
         # Outlet temperature determination based on flow direction
-        T_out = T_f1[-1] if self.fluid_model.delta == 1 else T_f2[0]
+        T_out = T_f2[0]
         
         return T_out, T_b_new, z_fluid, T_f1, T_f2
