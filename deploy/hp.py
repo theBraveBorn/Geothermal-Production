@@ -53,7 +53,7 @@ if app_mode == "Coaxial BHE":
 
         with col1:
             st.markdown("##### 📏 Borehole Trajectory")
-            H_val = st.slider("Borehole Axial Length H (m)", 20.0, 500.0, 100.0, step=10.0)
+            H_val = st.slider("Borehole Axial Length H (m)", 20.0, 1000.0, 100.0, step=10.0)
             D_b_mm = st.number_input("Borehole Diameter Db (mm)", min_value=80.0, max_value=400.0, value=150.0, step=5.0)
             rg_val = (D_b_mm / 1000.0) / 2.0  # m
 
@@ -72,14 +72,14 @@ if app_mode == "Coaxial BHE":
             st.markdown("##### 🏗️ Materials")
             inner_mat = st.selectbox(
                 "Inner Pipe Material", 
-                ["HDPE (High Density Polyethylene)", "Vacuum Insulated Pipe (VIP)", "PEX", "Stainless Steel"]
+                ["HDPE (High Density Polyethylene)","PEX"]
             )
             outer_mat = st.selectbox("Outer Pipe Material", ["HDPE Standard", "Steel Casing", "Composite Fiber"])
             grout_mat = st.selectbox("Grout Type", ["Thermally Enhanced Grout (2.0 W/mK)", "Standard Bentonite (0.8 W/mK)", "Graphite Additive Grout (3.0 W/mK)"])
 
             # Map materials to default conductivities
-            kw_c = 0.0007 if "VIP" in inner_mat else (0.46 if "HDPE" in inner_mat else (0.38 if "PEX" in inner_mat else 15)) # [W/mK]
-            kw_a = 15 if "Steel" in outer_mat else (0.46 if "Standard" in outer_mat else 0.4)
+            kw_c = 0.46 if "HDPE" in inner_mat else 0.38 # [W/mK]
+            kw_a = 0.46 if "Standard" in outer_mat else 0.4
 
         # Geometric Integrity Validation
         r1i, r1o = r1i_mm / 1000.0, r1o_mm / 1000.0
@@ -202,7 +202,7 @@ if app_mode == "Coaxial BHE":
 
         with pcol1:
             st.markdown("##### ⏱️ Temporal Setup")
-            sim_hours = st.slider("Simulation Duration (Hours)", 1, 48, 6, step=1)
+            sim_hours = st.slider("Simulation Duration (Hours)", 1, 720, 72, step=1)
             dt_mins = st.selectbox("Time Step dt", [10, 15, 30, 60], index=3)
             N_nodes = st.slider("Discretization Nodes N", 10, 100, 30, step=10)
 
@@ -222,7 +222,7 @@ if app_mode == "Coaxial BHE":
             st.markdown("##### 🌡️ Thermal Environment")
             T_in_val = st.number_input("Inlet Temperature Tin (°C)", -5.0, 40.0, 10.0, step=1.0)
             T_surf_val = st.number_input("Surface Temperature Tsurf (°C)", -10.0, 30.0, 12.0, step=1.0)
-            grad_T_val = st.number_input("Geothermal Gradient (°C/m)", 0.01, 0.10, 0.035, step=0.005)
+            grad_T_val = st.number_input("Geothermal Gradient (°C/m)", 0.01, 0.10, 0.03, step=0.01)
             k_s_val = st.number_input("Soil Thermal Conductivity ks (W/m·K)", 1.0, 5.0, 2.8, step=0.1)
 
         st.markdown("---")
