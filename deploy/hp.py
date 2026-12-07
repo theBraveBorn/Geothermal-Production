@@ -359,17 +359,17 @@ if app_mode == "Coaxial BHE":
                     lbl_pipe1 = "Pipe 1 (Center Pipe, Downward ⬇️)"
                     lbl_pipe2 = "Pipe 2 (Annulus Space, Upward ⬆️)"
                 else:
-                    lbl_pipe1 = "Pipe 1 (Center Pipe, Upward ⬆️)"
-                    lbl_pipe2 = "Pipe 2 (Annulus Space, Downward ⬇️)"
+                    lbl_pipe1 = "Pipe 2 (Annulus Space, Downward ⬇️)"
+                    lbl_pipe2 = "Pipe 1 (Center Pipe, Upward ⬆️)"
 
                 # Fluid Profiles
                 fig_prof.add_trace(go.Scatter(
                     x=snap['Tf1'], y=-z_vert, mode='lines',
-                    name=lbl_pipe1, line=dict(color='red', width=3)
+                    name=lbl_pipe1, line=dict(color='blue', width=3, dash='dash')
                 ))
                 fig_prof.add_trace(go.Scatter(
                     x=snap['Tf2'], y=-z_vert, mode='lines',
-                    name=lbl_pipe2, line=dict(color='blue', width=3, dash='dash')
+                    name=lbl_pipe2, line=dict(color='red', width=3)
                 ))
 
                 # Borehole Wall Temperature Profile
